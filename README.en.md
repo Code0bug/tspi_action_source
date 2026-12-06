@@ -58,10 +58,8 @@ The build artifacts are staged in `out/staging/usr/`. For debugging, use `adb` t
 
 ## Final Notes
 
-I designed and developed this hardware and software system as a personal project during graduate school. The project still has plenty of room for improvement in coding standards, architecture, and feature completeness. It has a long way to go before it becomes a mature, reliable camera ready for mass production. I hope you'll keep those limitations in mind as you explore it.
+I started this project during graduate school out of personal interest and designed and built both the hardware and the software myself. It still has plenty of room for improvement and a long way to go before it becomes a mature, reliable action camera. I hope you'll bear with the parts that are still rough.
 
-I made the entire project open source to share how I designed, built, and debugged it from scratch. I hope it helps more students learn embedded Linux and gives them a starting point for their own improvements and ideas.
+My main reason for making the entire project open source was to give others a starting point. I hope more students can use it to learn embedded Linux, make their own improvements, and gain experience by trying out new ideas.
 
-You can use it as a foundation for your graduation project or include your work on it in your portfolio when applying for jobs. I'd especially love to see you use it to capture everyday moments, notice the beauty around you, and experience what it's like to bring each pixel to life yourself.
-
-**I hope this little open-source camera gives you a starting point for learning and exploring technology and brings a little more color to your life.**
+You can use it as the basis for your graduation project or include your work on it in your portfolio when applying for jobs. And if you'd like, you can use the camera to capture everyday life and enjoy the satisfaction of bringing every pixel to life with your own hands!
