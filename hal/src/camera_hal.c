@@ -23,7 +23,7 @@ void camera_deinit(camera_t *ctx)
         return;
 
     if (ctx->fd >= 0) {
-        ioctl(ctx->fd, VIDIOC_STREAMOFF, &ctx->type);
+        camera_stream(ctx, STREAM_OFF);
         for (i = 0; i < ctx->bufcnt; i++) {
             if (ctx->fbuf[i].start != NULL && ctx->fbuf[i].start != MAP_FAILED)
                 munmap(ctx->fbuf[i].start, ctx->fbuf[i].length);
@@ -164,37 +164,51 @@ camera_t* camera_init(const char *device, uint32_t bufcnt, uint32_t width, uint3
         ctx->fbuf[i].dmabuf_fd = expbuf.fd;
     }
 
-    // queue buffer
-    for (int i = 0; i < ctx->bufcnt; i++ ) {
-        struct v4l2_plane planes[FMT_NUM_PLANES];
-
-        buf = (struct v4l2_buffer) {0};
-        buf.type    = ctx->type;
-        buf.memory  = V4L2_MEMORY_MMAP;
-        buf.index   = i;
-
-        if (ctx->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
-            buf.m.planes = planes;
-            buf.length = FMT_NUM_PLANES;
-        }
-
-        if (ioctl(ctx->fd, VIDIOC_QBUF, &buf) != 0) {
-            fprintf(stderr, "VIDIOC_QBUF buf %d: %s\n", i, strerror(errno));
-            goto FAIL;
-        }
-    }
-
-    // start streaming
-    if (ioctl(ctx->fd, VIDIOC_STREAMON, &ctx->type) != 0) {
-        fprintf(stderr, "VIDIOC_STREAMON: %s\n", strerror(errno));
-        goto FAIL;
-    }
-
     return ctx;
 
 FAIL:
     camera_deinit(ctx);
     return NULL;
+}
+
+int camera_stream(camera_t *ctx, stream_state_t state)
+{
+    int ret = 0;
+    if (state == STREAM_ON) {
+        // queue buffer
+        for (int i = 0; i < ctx->bufcnt; i++ ) {
+            struct v4l2_plane planes[FMT_NUM_PLANES];
+            struct v4l2_buffer buf;
+
+            buf = (struct v4l2_buffer) {0};
+            buf.type    = ctx->type;
+            buf.memory  = V4L2_MEMORY_MMAP;
+            buf.index   = i;
+
+            if (ctx->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+                buf.m.planes = planes;
+                buf.length = FMT_NUM_PLANES;
+            }
+
+            if (ioctl(ctx->fd, VIDIOC_QBUF, &buf) != 0) {
+                fprintf(stderr, "VIDIOC_QBUF buf %d: %s\n", i, strerror(errno));
+                return -1;
+            }
+        }
+
+        ret = ioctl(ctx->fd, VIDIOC_STREAMON, &ctx->type);
+    } else if (state == STREAM_OFF) {
+        ret = ioctl(ctx->fd, VIDIOC_STREAMOFF, &ctx->type);
+    }
+
+    if (ret != 0) {
+        fprintf(stderr, "%s: %s\n",
+                state == STREAM_ON ? "VIDIOC_STREAMON" : "VIDIOC_STREAMOFF",
+                strerror(errno));
+        return -1;
+    }
+
+    return 0;
 }
 
 int camera_get_frame(camera_t *ctx, camera_frame_t *frame)

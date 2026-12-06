@@ -30,25 +30,38 @@ VideoManager::VideoManager(MediaManager &media)
 {
 }
 
-void VideoManager::start()
+int VideoManager::start()
 {
     // 低分辨率 用于预览
     camera_display = camera_init(kSelfCameraDevice, kBufCount,
                                  kSelfWidth, kSelfHeight);
-    if (camera_display == nullptr)
+    if (camera_display == nullptr) {
         std::fprintf(stderr, "VideoManager: open %s failed\n", kSelfCameraDevice);
+        return -1;
+    }
+
+    // 打开预览流
+    if (camera_stream(camera_display, STREAM_ON) != 0) {
+        std::fprintf(stderr, "VideoManager: start preview stream on %s failed\n", kSelfCameraDevice);
+        return -1;
+    }
 
     // 高分辨率 用于拍照
     camera_photo = camera_init(kMainCameraDevice, kBufCount,
                                kMainWidth, kMainHeight);
-    if (camera_photo == nullptr)
+    if (camera_photo == nullptr) {
         std::fprintf(stderr, "VideoManager: open %s failed\n", kMainCameraDevice);
+        return -1;
+    }
 
     // 创建 socket
-    if (!createSocket())
+    if (!createSocket()) {
         std::fprintf(stderr, "VideoManager: recv overlay fds failed\n");
+        return -1;
+    }
 
     capture_thread = std::thread(&VideoManager::captureRun, this);
+    return 0;
 }
 
 bool VideoManager::createSocket()
@@ -212,6 +225,8 @@ void VideoManager::startCapture()
         std::lock_guard<std::mutex> lock(mtx_);
         capturing_ = true;
     }
+    // 打开预览流
+    camera_stream(camera_display, STREAM_ON);
     cv_.notify_one();
 }
 
@@ -219,6 +234,8 @@ void VideoManager::stopCapture()
 {
     std::lock_guard<std::mutex> lock(mtx_);
     capturing_ = false;
+    // 关闭预览流
+    camera_stream(camera_display, STREAM_OFF);
 }
 
 void VideoManager::startPlayback()
@@ -287,13 +304,20 @@ std::string VideoManager::takePhoto()
     struct tm tm_now;
     int fd;
 
+    camera_stream(camera_photo, STREAM_ON);
+
+    // 清除旧缓存，否则拿到的可能是旧帧
     for (int i = 0; i < drop_frames; ++i) {
-        if (camera_get_frame(camera_photo, &frame) != 0)
-            return {};
+        if (camera_get_frame(camera_photo, &frame) != 0) {
+            continue;
+        }
         camera_release_frame(camera_photo, &frame);
     }
+
+    // 获取拍照图片
     if (camera_get_frame(camera_photo, &frame) != 0) {
         std::fprintf(stderr, "VideoManager: take photo get frame failed\n");
+        camera_stream(camera_photo, STREAM_OFF);
         return {};
     }
 
@@ -313,6 +337,7 @@ std::string VideoManager::takePhoto()
                           (int)camera_photo->width, RK_FORMAT_BGR_888,
                           IM_SYNC);
     camera_release_frame(camera_photo, &frame);
+    camera_stream(camera_photo, STREAM_OFF);
     if (ret != 0)
         return {};
 

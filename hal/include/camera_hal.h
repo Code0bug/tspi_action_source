@@ -32,7 +32,14 @@ typedef struct {
     camera_frame_t fbuf[V4L2_CAMERA_BUF_COUNT];
 } camera_t;
 
+typedef enum {
+    STREAM_OFF = 0,
+    STREAM_ON = 1,
+} stream_state_t;
+
 camera_t* camera_init(const char *device, uint32_t bufcnt, uint32_t width, uint32_t height);
+
+int camera_stream(camera_t *ctx, stream_state_t state);
 
 int camera_get_frame(camera_t *ctx, camera_frame_t *frame);
 

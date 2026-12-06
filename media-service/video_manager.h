@@ -20,7 +20,7 @@ public:
     VideoManager(const VideoManager &) = delete;
     VideoManager &operator=(const VideoManager &) = delete;
 
-    void start();
+    int start();
     void stop();
     void captureRun();
     void startCapture();
