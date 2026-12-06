@@ -554,8 +554,8 @@ void CameraWindow::onThumbClicked(QListWidgetItem *item)
         longPressTriggered_ = false;
         return;
     }
-    showPhotoAt(pictureList_->row(item));
     stack_->setCurrentWidget(viewerPage_);
+    showPhotoAt(pictureList_->row(item));
     layoutOverlayButtons();
 }
 
