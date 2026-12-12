@@ -1,216 +1,143 @@
 #include "imu_manager.h"
+#include "media_manager.h"
 
+#include <errno.h>
 #include <fcntl.h>
-
-#ifndef FASYNC
-#define FASYNC O_ASYNC
-#endif
-#include <signal.h>
+#include <inttypes.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
 #include <unistd.h>
 
-ImuManager* ImuManager::m_instance = nullptr;
+#define IIO_DEVICE_NAME  "iio:device0"
+#define IIO_DEV_PATH     "/dev/" IIO_DEVICE_NAME
+#define IIO_SYSFS_DIR    "/sys/bus/iio/devices/" IIO_DEVICE_NAME
+#define TIMESTAMP_OFFSET 16
+#define SCAN_SIZE        (TIMESTAMP_OFFSET + sizeof(int64_t))
 
-ImuManager::ImuManager()
+static int enable_iio_buffer()
 {
+    return system("d=" IIO_SYSFS_DIR "\n"
+                  "echo monotonic > \"$d/current_timestamp_clock\" || exit 1\n"
+                  "for ch in in_accel_x in_accel_y in_accel_z "
+                  "in_anglvel_x in_anglvel_y in_anglvel_z in_timestamp; do\n"
+                  "    echo 1 > \"$d/scan_elements/${ch}_en\" || exit 1\n"
+                  "done\n"
+                  "echo 1 > \"$d/buffer/enable\"\n");
 }
+
+ImuManager::ImuManager(MediaManager &media) : media_(media) {}
 
 ImuManager::~ImuManager()
 {
+    stop();
 }
 
 void ImuManager::start()
 {
-    m_instance = this;
-    file = nullptr;
-
-    // 打开并初始化imu
-    fd = open("/dev/icm42688p", O_RDWR);
-    if (fd < 0) {
-        printf("Can't open icm42688p\r\n");
-    }
-
-    // Sensitivity 系数目前可以放到 python 后处理代码中
-    // Media 程序中只记录原始数据，以加快处理速度
-    // accSensitivity   = 0.244f;
-    // gyroSensitivity  = 32.8f;
-
-    // bsp_Icm42688GetAres(AFS_4G);
-    // bsp_Icm42688GetGres(GFS_1000DPS);
-
-    _recording = 0;
-
-    // 设置信号SIGIO的处理函数
-    signal(SIGIO, ImuManager::sigio_signal_handler);
-
-    fcntl(fd, F_SETOWN, getpid());		// 设置当前进程接收SIGIO信号
-    flags = fcntl(fd, F_GETFL);			// 获取当前的进程状态
-    fcntl(fd, F_SETFL, flags | FASYNC);	// 设置进程启用异步通知功能
+    fd_ = open(IIO_DEV_PATH, O_RDONLY);
+    if (fd_ < 0)
+        perror(IIO_DEV_PATH);
 }
 
 void ImuManager::stop()
 {
     stopRecord();
-    if (m_instance == this)
-        m_instance = nullptr;
-    if (fd >= 0) {
-        close(fd);
-        fd = -1;
-    }
+    close(fd_);
+    fd_ = -1;
 }
 
 void ImuManager::startRecord(const std::string &path)
 {
-    std::string filename = "/userdata/imu/" + path + ".txt";
-    file = fopen(filename.c_str(), "a");
-    if (!file) {
-        printf("Unable to open file for writing\r\n");
+    (void)path;
+    if (record_thread_.joinable())
         return;
-    }
-    record_thread_ = std::thread(&ImuManager::record_imu_data, this);
+
+    if (enable_iio_buffer() != 0)
+        return;
+
+    recording_ = true;
+    record_thread_ = std::thread(&ImuManager::readSamples, this);
 }
 
 void ImuManager::stopRecord()
 {
-    if (record_thread_.joinable()) {
-        stop_imu_record_txt();
-        record_thread_.join();
-    }
+    if (!record_thread_.joinable())
+        return;
+
+    recording_ = false;
+    record_thread_.join();
+    if (system("echo 0 > " IIO_SYSFS_DIR "/buffer/enable") != 0)
+        fprintf(stderr, "Failed to disable IIO buffer\n");
 }
 
-// 实现静态信号处理函数（桥梁）
-void ImuManager::sigio_signal_handler(int signum)
+int16_t ImuManager::readAxis(const unsigned char *data)
 {
-    // 通过静态指针 m_instance 调用非静态成员函数 handleSigio
-    if (m_instance) {
-        m_instance->handleSigio(signum);
-    }
+    uint16_t value = (static_cast<uint16_t>(data[0]) << 8) | data[1];
+    return value < 0x8000 ? static_cast<int16_t>(value)
+                          : static_cast<int16_t>(static_cast<int32_t>(value) - 65536);
 }
 
+void ImuManager::readSamples()
+{
+    unsigned char scan[SCAN_SIZE];
+    std::vector<ImuData> samples;
 
-// 实际信号处理函数
-void ImuManager::handleSigio(int signum) {
-
-    int ret = 0;
-
-    signed short databuf[7];
-    ImuData m_data;
-
-    ret = read(fd, databuf, sizeof(databuf));
-    if (ret == 0) {
-
-        if (_recording) { // 开始录像时，读取数据并送入队列
-            m_data.ax = databuf[0];
-            m_data.ay = databuf[1];
-            m_data.az = databuf[2];
-            m_data.gx = databuf[3];
-            m_data.gy = databuf[4];
-            m_data.gz = databuf[5];
-
-            imuQueue.push(m_data);
-            // printf("ax: %d, ay: %d, az: %d, gx: %d, gy: %d, gz: %d\r\n", m_data.ax, m_data.ay, m_data.az, m_data.gx, m_data.gy, m_data.gz);
+    while (recording_) {
+        // 等待数据时定期检查停录状态，避免线程一直阻塞在 read
+        struct pollfd pfd = {fd_, POLLIN, 0};
+        int ready = poll(&pfd, 1, 100);
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            perror("poll");
+            break;
         }
-    }
-
-}
-
-void ImuManager::stop_imu_record_txt()
-{
-    // 强制刷盘
-    if (file) {
-        fflush(file);       
-        int fd = fileno(file);    // 获取底层文件描述符
-        if (fd >= 0) {
-            fsync(fd);                    // 内核缓存 → eMMC
+        if (ready == 0)
+            continue;
+        if (!(pfd.revents & POLLIN)) {
+            fprintf(stderr, "IIO poll error: 0x%x\n", pfd.revents);
+            break;
         }
 
-        fclose(file);
-        file = nullptr;
-    }
-
-    _recording = 0;
-}
-
-void ImuManager::record_imu_data()
-{
-
-    _recording = 1;  // 开始记录
-
-    ImuData m_data;
-    int n = 0;
-
-    while (_recording) {
-        if (imuQueue.pop(m_data, 10)) {  // 取数据并保存
-            char str[128];
-            snprintf(str, sizeof(str), "%d,%d,%d,%d,%d,%d,%d\n",
-                     n,  // 时间戳
-                     m_data.gx,
-                     m_data.gy,
-                     m_data.gz,
-                     m_data.ax,
-                     m_data.ay,
-                     m_data.az);
-
-            fputs(str, file);
-            n++;
+        ImuData data;
+        ssize_t len = read(fd_, scan, sizeof(scan));
+        if (len < 0) {
+            if (errno == EINTR)
+                continue;
+            perror("read");
+            break;
         }
-    }
-}
+        if (len == 0)
+            break;
+        if (len != (ssize_t)sizeof(scan)) {
+            fprintf(stderr, "Expected %zu bytes per scan, got %zd\n",
+                    sizeof(scan), len);
+            break;
+        }
 
-float ImuManager::bsp_Icm42688GetAres(unsigned char Ascale)
-{
-    switch(Ascale)
-    {
-    // Possible accelerometer scales (and their register bit settings) are:
-    // 2 Gs (11), 4 Gs (10), 8 Gs (01), and 16 Gs  (00).
-    case AFS_2G:
-        accSensitivity = 2000 / 32768.0f;
-        break;
-    case AFS_4G:
-        accSensitivity = 4000 / 32768.0f;
-        break;
-    case AFS_8G:
-        accSensitivity = 8000 / 32768.0f;
-        break;
-    case AFS_16G:
-        accSensitivity = 16000 / 32768.0f;
-        break;
+        // 六轴按大端存储，时间戳按本机字节序存储并对齐到 8 字节。
+        memcpy(&data.timestamp_ns, scan + TIMESTAMP_OFFSET, sizeof(data.timestamp_ns));
+        data.ax = readAxis(scan);
+        data.ay = readAxis(scan + 2);
+        data.az = readAxis(scan + 4);
+        data.gx = readAxis(scan + 6);
+        data.gy = readAxis(scan + 8);
+        data.gz = readAxis(scan + 10);
+        if (!samples.empty() && data.timestamp_ns - samples.front().timestamp_ns >= 100000000) {
+            MuxJob job = {};
+            job.type = MuxJobType::Imu;
+            job.imu = std::move(samples);
+            media_.mux_queue.push(std::move(job));
+            samples.clear();
+        }
+        samples.push_back(data);
     }
-
-    return accSensitivity;
-}
-
-float ImuManager::bsp_Icm42688GetGres(unsigned char Gscale)
-{
-    switch(Gscale)
-    {
-    case GFS_15_125DPS:
-        gyroSensitivity = 15.125f / 32768.0f;
-        break;
-    case GFS_31_25DPS:
-        gyroSensitivity = 31.25f / 32768.0f;
-        break;
-    case GFS_62_5DPS:
-        gyroSensitivity = 62.5f / 32768.0f;
-        break;
-    case GFS_125DPS:
-        gyroSensitivity = 125.0f / 32768.0f;
-        break;
-    case GFS_250DPS:
-        gyroSensitivity = 250.0f / 32768.0f;
-        break;
-    case GFS_500DPS:
-        gyroSensitivity = 500.0f / 32768.0f;
-        break;
-    case GFS_1000DPS:
-        gyroSensitivity = 1000.0f / 32768.0f;
-        break;
-    case GFS_2000DPS:
-        gyroSensitivity = 2000.0f / 32768.0f;
-        break;
+    if (!samples.empty()) {
+        MuxJob job = {};
+        job.type = MuxJobType::Imu;
+        job.imu = std::move(samples);
+        media_.mux_queue.push(std::move(job));
     }
-    return gyroSensitivity;
 }

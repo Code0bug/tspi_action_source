@@ -2,6 +2,7 @@
 #define MEDIA_SERVICE_MP4_MANAGER_H
 
 #include "mpp_codec.h"
+#include "imu_manager.h"
 
 #include <camera_hal.h>
 
@@ -22,6 +23,7 @@ enum class MuxJobType {
     Open,
     Video,
     Audio,
+    Imu,
     Close,
 };
 
@@ -29,6 +31,7 @@ struct MuxJob {
     MuxJobType type;
     camera_frame_t video;
     std::vector<uint8_t> pcm;
+    std::vector<ImuData> imu;
     uint64_t pts;
     std::string path;
 };
@@ -76,6 +79,10 @@ private:
     int addMp4Stream();
     int addSpsPpsAndWriteHeader();
     int initAudioEncoder();
+    int addImuStream();
+    void queueImu(const std::vector<ImuData> &samples);
+    void writeImuBatch(const std::vector<ImuData> &samples, int64_t durationUs);
+    void flushImu();
     int writeAudioFrame(AVFrame *frame);
     int demuxMp4(const std::string &path);
     int sendVideoStream(const uint8_t *src, uint32_t len, bool eos, uint64_t ptsUs = 0);
@@ -88,12 +95,17 @@ private:
     AVFrame *m_audioFrame;
     int m_videoStreamIndex;
     int m_audioStreamIndex;
+    int m_imuStreamIndex;
     bool m_headerWritten;
     bool m_videoPtsInited;
     bool m_audioPtsInited;
     uint64_t m_videoPtsBaseUs;
     uint64_t m_audioPtsBaseUs;
     int64_t m_lastVideoPtsUs;
+    int64_t m_lastImuPtsUs;
+    uint32_t m_imuSampleCount;
+    std::vector<ImuData> m_pendingImu;
+    std::vector<ImuData> m_preHeaderImu;
     std::vector<uint8_t> m_sps;
     std::vector<uint8_t> m_pps;
     std::thread muxer_thread;

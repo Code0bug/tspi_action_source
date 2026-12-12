@@ -26,6 +26,7 @@
 #include "mp4_manager.h"
 
 #include "media_manager.h"
+#include "gpmf_writer.h"
 
 #include <algorithm>
 #include <iostream>
@@ -216,12 +217,15 @@ Mp4Manager::Mp4Manager(MediaManager &media)
     , m_audioFrame(nullptr)
     , m_videoStreamIndex(-1)
     , m_audioStreamIndex(-1)
+    , m_imuStreamIndex(-1)
     , m_headerWritten(false)
     , m_videoPtsInited(false)
     , m_audioPtsInited(false)
     , m_videoPtsBaseUs(0)
     , m_audioPtsBaseUs(0)
     , m_lastVideoPtsUs(-1)
+    , m_lastImuPtsUs(-1)
+    , m_imuSampleCount(0)
 {
 }
 
@@ -286,6 +290,9 @@ void Mp4Manager::muxRun()
         }
         case MuxJobType::Audio:
             writeAudioToMp4(job.pcm.data(), (int)job.pcm.size(), job.pts);
+            break;
+        case MuxJobType::Imu:
+            queueImu(job.imu);
             break;
         case MuxJobType::Close:
             mpp_encoder_deinit();
@@ -570,6 +577,7 @@ void Mp4Manager::closeMp4Mux()
     }
 
     if (m_headerWritten && m_outFmt->pb) {
+        flushImu();
         writeAudioFrame(nullptr); // flush encoder delayed packets
 
         int ret = av_write_trailer(m_outFmt); // 写MP4文件尾部
@@ -597,12 +605,17 @@ void Mp4Manager::closeMp4Mux()
     m_outFmt = nullptr;
     m_videoStreamIndex = -1;
     m_audioStreamIndex = -1;
+    m_imuStreamIndex = -1;
     m_headerWritten = false;
     m_videoPtsInited = false;
     m_audioPtsInited = false;
     m_videoPtsBaseUs = 0;
     m_audioPtsBaseUs = 0;
     m_lastVideoPtsUs = -1;
+    m_lastImuPtsUs = -1;
+    m_imuSampleCount = 0;
+    m_pendingImu.clear();
+    m_preHeaderImu.clear();
     m_sps.clear();
     m_pps.clear();
 }
@@ -805,6 +818,95 @@ int Mp4Manager::writeAudioToMp4(const uint8_t *pcmData, int pcmSize, uint64_t ca
     return 0;
 }
 
+int Mp4Manager::addImuStream()
+{
+    AVStream *stream = avformat_new_stream(m_outFmt, nullptr);
+    if (!stream)
+        return -1;
+
+    stream->time_base = AVRational{1, 1000000};
+    stream->codecpar->codec_type = AVMEDIA_TYPE_DATA;
+    stream->codecpar->codec_id = AV_CODEC_ID_BIN_DATA;
+    stream->codecpar->codec_tag = MKTAG('g', 'p', 'm', 'd');
+    m_imuStreamIndex = stream->index;
+    return 0;
+}
+
+void Mp4Manager::queueImu(const std::vector<ImuData> &samples)
+{
+    if (samples.empty())
+        return;
+
+    if (!m_headerWritten || !m_videoPtsInited) {
+        m_preHeaderImu.insert(m_preHeaderImu.end(), samples.begin(), samples.end());
+        // 最多暂存约一秒的样本，等待首个视频帧。
+        int64_t cutoff = m_preHeaderImu.back().timestamp_ns - 1000000000LL;
+        auto first = std::lower_bound(m_preHeaderImu.begin(), m_preHeaderImu.end(), cutoff,
+            [](const ImuData &sample, int64_t time) { return sample.timestamp_ns < time; });
+        m_preHeaderImu.erase(m_preHeaderImu.begin(), first);
+        return;
+    }
+
+    std::vector<ImuData> valid;
+    for (const ImuData &sample : samples) {
+        if (sample.timestamp_ns / 1000 >= static_cast<int64_t>(m_videoPtsBaseUs))
+            valid.push_back(sample);
+    }
+    if (valid.empty())
+        return;
+
+    if (!m_pendingImu.empty()) {
+        int64_t durationUs = (valid.front().timestamp_ns - m_pendingImu.front().timestamp_ns) / 1000;
+        if (durationUs <= 0) {
+            std::cerr << "IMU timestamp did not advance" << std::endl;
+            return;
+        }
+        writeImuBatch(m_pendingImu, durationUs);
+    }
+    m_pendingImu = std::move(valid);
+}
+
+void Mp4Manager::writeImuBatch(const std::vector<ImuData> &samples, int64_t durationUs)
+{
+    int64_t ptsUs = samples.front().timestamp_ns / 1000 - static_cast<int64_t>(m_videoPtsBaseUs);
+    if (ptsUs <= m_lastImuPtsUs)
+        return;
+
+    m_imuSampleCount += samples.size();
+    std::vector<uint8_t> payload = makeGpmfPacket(samples, m_imuSampleCount);
+    AVPacket packet;
+    av_init_packet(&packet);
+    if (av_new_packet(&packet, static_cast<int>(payload.size())) < 0)
+        return;
+    memcpy(packet.data, payload.data(), payload.size());
+    packet.stream_index = m_imuStreamIndex;
+    packet.pts = packet.dts = ptsUs;
+    packet.duration = durationUs;
+    packet.pos = -1;
+    packet.flags = AV_PKT_FLAG_KEY;
+    av_packet_rescale_ts(&packet, AVRational{1, 1000000},
+                         m_outFmt->streams[m_imuStreamIndex]->time_base);
+    int ret = av_interleaved_write_frame(m_outFmt, &packet);
+    av_packet_unref(&packet);
+    if (ret < 0)
+        std::cerr << "av_interleaved_write_frame(imu) failed: " << ffErrStr(ret) << std::endl;
+    else
+        m_lastImuPtsUs = ptsUs;
+}
+
+void Mp4Manager::flushImu()
+{
+    if (m_pendingImu.empty())
+        return;
+    int64_t durationUs = 1;
+    if (m_pendingImu.size() > 1) {
+        int64_t spanUs = (m_pendingImu.back().timestamp_ns - m_pendingImu.front().timestamp_ns) / 1000;
+        durationUs = spanUs + spanUs / (m_pendingImu.size() - 1);
+    }
+    writeImuBatch(m_pendingImu, durationUs);
+    m_pendingImu.clear();
+}
+
 int Mp4Manager::addMp4Stream()
 {
     if (!m_outFmt) {
@@ -881,6 +983,9 @@ int Mp4Manager::addSpsPpsAndWriteHeader()
     memcpy(par->extradata, avcc.data(), avcc.size());
     memset(par->extradata + avcc.size(), 0, AV_INPUT_BUFFER_PADDING_SIZE);
     par->extradata_size = static_cast<int>(avcc.size());
+
+    if (addImuStream() < 0)
+        return -1;
 
     int ret = avformat_write_header(m_outFmt, nullptr); // 写MP4容器头
     if (ret < 0) {
@@ -976,6 +1081,11 @@ int Mp4Manager::writeVideoToMp4(const EncodedPacket *pstStream)
     if (!m_videoPtsInited) {
         m_videoPtsInited = true;
         m_videoPtsBaseUs = pts;
+        if (!m_preHeaderImu.empty()) {
+            std::vector<ImuData> buffered;
+            buffered.swap(m_preHeaderImu);
+            queueImu(buffered);
+        }
     }
     AVPacket pkt;
     av_init_packet(&pkt);
