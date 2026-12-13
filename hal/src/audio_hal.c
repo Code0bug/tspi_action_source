@@ -137,7 +137,7 @@ int audio_get_frame(audio_t *ctx, audio_frame_t *frame)
     return 0;
 }
 
-int audio_write(audio_t *ctx, const uint8_t *data, uint32_t length)
+int audio_write_frame(audio_t *ctx, const uint8_t *data, uint32_t length)
 {
     if (!ctx->playback)
         return -EINVAL;
@@ -149,7 +149,7 @@ int audio_write(audio_t *ctx, const uint8_t *data, uint32_t length)
         if (written < 0) {
             written = snd_pcm_recover(ctx->pcm, (int)written, 1);
             if (written < 0) {
-                fprintf(stderr, "audio_write: snd_pcm_writei failed: %s\n",
+                fprintf(stderr, "audio_write_frame: snd_pcm_writei failed: %s\n",
                         snd_strerror((int)written));
                 return (int)written;
             }

@@ -319,7 +319,7 @@ int AudioManager::playDecodedFrame(AVFrame *frame)
     if (convertedBytes <= 0) {
         return 0;
     }
-    return audio_write(audio_playback, pcm.data(), convertedBytes);
+    return audio_write_frame(audio_playback, pcm.data(), convertedBytes);
 }
 
 void AudioManager::releasePlaybackDecoder()

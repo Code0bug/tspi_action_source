@@ -7,7 +7,8 @@ add_executable(media-service
     media_manager.cpp
     audio_manager.cpp
     mp4_manager.cpp
-    utils/mpp_codec.cpp)
+    utils/mpp_codec.cpp
+    utils/gpmf_writer.cpp)
 target_include_directories(media-service PRIVATE
     ${CMAKE_SYSROOT}/usr/include/rockchip
     ${CMAKE_CURRENT_SOURCE_DIR}/utils)
