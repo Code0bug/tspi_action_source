@@ -9,6 +9,7 @@ MediaManager::MediaManager()
     : video_(*this)
     , audio_(*this)
     , keys_(*this)
+    , imu_(*this)
     , service_(*this)
     , mp4_(*this)
 {
@@ -62,12 +63,12 @@ void MediaManager::stop()
     running_ = false;
     cv_.notify_one();
     keys_.stop();
+    thread_.join();
     imu_.stop();
     video_.stop();
     audio_.stop();
     mp4_.stop();
     service_.stop();
-    thread_.join();
 }
 
 void MediaManager::releaseVideoFrame(camera_frame_t &frame)
@@ -110,8 +111,8 @@ void MediaManager::run()
         else if (last == MediaStatus::Record && cur == MediaStatus::Preview) {
             audio_.stopCapture();
             std::string name = video_.stopRecord();
-            mp4_.stopMux();
             imu_.stopRecord();
+            mp4_.stopMux();
             service_.emit(MEDIA_SERVICE_SIGNAL_RECORD_STOPPED);
             if (!name.empty()) {
                 std::string path = "/userdata/firstFrame/" + name + ".jpg";
