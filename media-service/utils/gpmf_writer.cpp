@@ -52,6 +52,10 @@ void appendSensor(Bytes &device, const std::vector<ImuData> &samples,
     appendNumber(stream, "TSMP", 'L', totalSamples, 4);
     appendNumber(stream, "STMP", 'J', samples.front().timestamp_us, 8);
 
+    // IMU 朝向
+    appendString(stream, "ORIN", "yxz", 3);
+    appendString(stream, "ORIO", "XYZ", 3);
+
     // 按配套驱动的 ±4 g 和 ±1000 °/s 配置换算。
     if (gyro) {
         appendString(stream, "SIUN", "rad/s", 5);
