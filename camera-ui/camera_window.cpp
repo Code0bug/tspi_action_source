@@ -21,11 +21,11 @@ static const QString kPictureDir = QStringLiteral("/userdata/picture");
 static const QString kVideoDir = QStringLiteral("/userdata/video");
 static const QString kFirstFrameDir = QStringLiteral("/userdata/firstFrame");
 
-static void setupButton(QPushButton *btn, const QString &iconPath)
+static void setupButton(QPushButton *btn, const QString &iconPath, int size = 80)
 {
     btn->setIcon(QIcon(QPixmap(iconPath)));
-    btn->setFixedSize(80, 80);
-    btn->setIconSize(QSize(80, 80));
+    btn->setFixedSize(size, size);
+    btn->setIconSize(QSize(size, size));
     btn->setStyleSheet(QStringLiteral(
         "QPushButton { border: none; background: transparent; }"
         "QPushButton:pressed { background: transparent; }"
@@ -111,6 +111,7 @@ CameraWindow::CameraWindow(QWidget *parent)
     root->addWidget(stack_);
 
     setupPreviewPage();
+    setupSettingsPages();
     setupAlbumPage();
     setupVideoAlbumPage();
     setupViewerPage();
@@ -150,6 +151,13 @@ void CameraWindow::setupPreviewPage()
                   Qt::AlignRight | Qt::AlignVCenter, true);
     captureHint_->hide();
 
+    settingsBtn_ = new QPushButton(previewPage_);
+    setupButton(settingsBtn_, QStringLiteral("/root/setting.png"), 50);
+    connect(settingsBtn_, &QPushButton::clicked, this, [this]() {
+        media_.stopCapture();
+        stack_->setCurrentWidget(settingsPage_);
+    });
+
     albumBtn_ = new QPushButton(previewPage_);
     setupButton(albumBtn_, QStringLiteral("/root/photo1.png"));
     albumBtn_->move(0, 100);
@@ -161,6 +169,52 @@ void CameraWindow::setupPreviewPage()
     connect(videoBtn_, &QPushButton::clicked, this, &CameraWindow::showVideoAlbum);
 
     stack_->addWidget(previewPage_);
+}
+
+void CameraWindow::setupSettingsPages()
+{
+    auto createPage = [this](const QString &title, QWidget *parentPage) {
+        auto *page = new QWidget;
+        page->setStyleSheet(QStringLiteral("background: #f0f0f0; color: #202020;"));
+
+        auto *layout = new QVBoxLayout(page);
+        layout->setContentsMargins(20, 20, 20, 20);
+        layout->setAlignment(Qt::AlignTop);
+        layout->setSpacing(16);
+
+        auto *heading = new QLabel(title, page);
+        heading->setAlignment(Qt::AlignCenter);
+        heading->setFixedHeight(80);
+        heading->setStyleSheet(QStringLiteral("font-size: 28px; font-weight: bold;"));
+        layout->addWidget(heading);
+
+        auto *backBtn = new QPushButton(page);
+        setupButton(backBtn, QStringLiteral("/root/back.png"));
+        backBtn->move(0, 20);
+        if (parentPage == previewPage_)
+            connect(backBtn, &QPushButton::clicked, this, &CameraWindow::showPreview);
+        else
+            connect(backBtn, &QPushButton::clicked, this, [this, parentPage]() {
+                stack_->setCurrentWidget(parentPage);
+            });
+
+        stack_->addWidget(page);
+        return page;
+    };
+
+    settingsPage_ = createPage(QStringLiteral("设置"), previewPage_);
+    wifiPage_ = createPage(QStringLiteral("Wi-Fi 设置"), settingsPage_);
+
+    auto *wifiBtn = new QPushButton(QStringLiteral("Wi-Fi 设置"), settingsPage_);
+    wifiBtn->setFixedHeight(76);
+    wifiBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background: white; border: none; border-radius: 10px;"
+        " text-align: left; padding-left: 20px; font-size: 25px; }"
+        "QPushButton:pressed { background: #dedede; }"));
+    settingsPage_->layout()->addWidget(wifiBtn);
+    connect(wifiBtn, &QPushButton::clicked, this, [this]() {
+        stack_->setCurrentWidget(wifiPage_);
+    });
 }
 
 void CameraWindow::setupRecordPage()
@@ -403,6 +457,9 @@ void CameraWindow::layoutOverlayButtons()
         confirmMask_->setGeometry(rect());
         confirmMask_->raise();
     }
+    if (settingsBtn_ && previewPage_)
+        settingsBtn_->move(previewPage_->width() - settingsBtn_->width() - 10,
+                           previewPage_->height() - settingsBtn_->height() - 10);
     if (captureHint_ && previewPage_)
         captureHint_->move(previewPage_->width() - captureHint_->width() - 20, 20);
     if (recFpsLabel_ && recordPage_)

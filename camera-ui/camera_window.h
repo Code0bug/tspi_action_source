@@ -42,6 +42,7 @@ private slots:
 
 private:
     void setupPreviewPage();
+    void setupSettingsPages();
     void setupAlbumPage();
     void setupVideoAlbumPage();
     void setupViewerPage();
@@ -61,6 +62,8 @@ private:
 
     QStackedWidget *stack_ = nullptr;
     QWidget *previewPage_ = nullptr;
+    QWidget *settingsPage_ = nullptr;
+    QWidget *wifiPage_ = nullptr;
     QWidget *albumPage_ = nullptr;
     QWidget *videoAlbumPage_ = nullptr;
     QWidget *viewerPage_ = nullptr;
@@ -70,6 +73,7 @@ private:
 
     QLabel *timeLabel_ = nullptr;
     QLabel *captureHint_ = nullptr;
+    QPushButton *settingsBtn_ = nullptr;
     QPushButton *albumBtn_ = nullptr;
     QPushButton *videoBtn_ = nullptr;
 
