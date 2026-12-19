@@ -1,20 +1,25 @@
 #include "camera_window.h"
+#include "soft_keyboard.h"
 
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QIcon>
 #include <QImageReader>
-#include <QPixmap>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QScroller>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 static const QString kPictureDir = QStringLiteral("/userdata/picture");
@@ -111,7 +116,10 @@ CameraWindow::CameraWindow(QWidget *parent)
     root->addWidget(stack_);
 
     setupPreviewPage();
-    setupSettingsPages();
+    setupSettingsPage();
+    setupWifiPage();
+    setupWifiPasswordPage();
+    setupWifiDetailsPage();
     setupAlbumPage();
     setupVideoAlbumPage();
     setupViewerPage();
@@ -171,40 +179,39 @@ void CameraWindow::setupPreviewPage()
     stack_->addWidget(previewPage_);
 }
 
-void CameraWindow::setupSettingsPages()
+QWidget *CameraWindow::createSettingsPage(QLabel *heading, QWidget *parentPage)
 {
-    auto createPage = [this](const QString &title, QWidget *parentPage) {
-        auto *page = new QWidget;
-        page->setStyleSheet(QStringLiteral("background: #f0f0f0; color: #202020;"));
+    auto *page = new QWidget;
+    page->setStyleSheet(QStringLiteral("background: #f0f0f0; color: #202020;"));
 
-        auto *layout = new QVBoxLayout(page);
-        layout->setContentsMargins(20, 20, 20, 20);
-        layout->setAlignment(Qt::AlignTop);
-        layout->setSpacing(16);
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(20, 8, 20, 20);
+    layout->setAlignment(Qt::AlignTop);
+    layout->setSpacing(16);
 
-        auto *heading = new QLabel(title, page);
-        heading->setAlignment(Qt::AlignCenter);
-        heading->setFixedHeight(80);
-        heading->setStyleSheet(QStringLiteral("font-size: 28px; font-weight: bold;"));
-        layout->addWidget(heading);
+    heading->setAlignment(Qt::AlignCenter);
+    heading->setFixedHeight(48);
+    heading->setStyleSheet(QStringLiteral("font-size: 28px; font-weight: bold;"));
+    layout->addWidget(heading);
 
-        auto *backBtn = new QPushButton(page);
-        setupButton(backBtn, QStringLiteral("/root/back.png"));
-        backBtn->move(0, 20);
-        if (parentPage == previewPage_)
-            connect(backBtn, &QPushButton::clicked, this, &CameraWindow::showPreview);
-        else
-            connect(backBtn, &QPushButton::clicked, this, [this, parentPage]() {
-                stack_->setCurrentWidget(parentPage);
-            });
+    auto *backBtn = new QPushButton(page);
+    setupButton(backBtn, QStringLiteral("/root/setup_back.png"), 48);
+    backBtn->setIconSize(QSize(36, 36));
+    backBtn->move(10, 8);
+    if (parentPage == previewPage_)
+        connect(backBtn, &QPushButton::clicked, this, &CameraWindow::showPreview);
+    else
+        connect(backBtn, &QPushButton::clicked, this, [this, parentPage]() {
+            stack_->setCurrentWidget(parentPage);
+        });
 
-        stack_->addWidget(page);
-        return page;
-    };
+    stack_->addWidget(page);
+    return page;
+}
 
-    settingsPage_ = createPage(QStringLiteral("设置"), previewPage_);
-    wifiPage_ = createPage(QStringLiteral("Wi-Fi 设置"), settingsPage_);
-
+void CameraWindow::setupSettingsPage()
+{
+    settingsPage_ = createSettingsPage(new QLabel(QStringLiteral("设置")), previewPage_);
     auto *wifiBtn = new QPushButton(QStringLiteral("Wi-Fi 设置"), settingsPage_);
     wifiBtn->setFixedHeight(76);
     wifiBtn->setStyleSheet(QStringLiteral(
@@ -214,6 +221,352 @@ void CameraWindow::setupSettingsPages()
     settingsPage_->layout()->addWidget(wifiBtn);
     connect(wifiBtn, &QPushButton::clicked, this, [this]() {
         stack_->setCurrentWidget(wifiPage_);
+    });
+}
+
+void CameraWindow::showWifiList(const QString &message)
+{
+    stack_->setCurrentWidget(wifiPage_);
+    wifiStatus_->setText(message);
+    wifiFeedback_.start(2000);
+}
+
+void CameraWindow::setupWifiPage()
+{
+    wifiPage_ = createSettingsPage(new QLabel(QStringLiteral("Wi-Fi 设置")), settingsPage_);
+    auto *controls = new QHBoxLayout;
+    auto *power = new QPushButton(QStringLiteral("Wi-Fi"), wifiPage_);
+    auto *refresh = new QPushButton(QStringLiteral("刷新"), wifiPage_);
+    wifiFeedback_.setSingleShot(true);
+    wifiStatus_ = new QLabel(wifiPage_);
+    wifiStatus_->setAlignment(Qt::AlignCenter);
+    wifiStatus_->setStyleSheet(QStringLiteral("font-size: 20px; color: #505050;"));
+    for (auto *button : {power, refresh}) {
+        button->setFixedHeight(58);
+        button->setStyleSheet(QStringLiteral(
+            "QPushButton { background: white; border: none; border-radius: 12px;"
+            " padding: 0 18px; font-size: 22px; }"
+            "QPushButton:checked { background: #16724c; color: white; }"
+            "QPushButton:pressed { background: #b8d9ca; }"
+            "QPushButton:disabled { color: #888; background: #ddd; }"));
+        button->setEnabled(false);
+    }
+    power->setCheckable(true);
+    controls->addWidget(power);
+    controls->addWidget(wifiStatus_, 1);
+    controls->addWidget(refresh);
+
+    wifiList_ = new QTreeWidget(wifiPage_);
+    wifiList_->setColumnCount(4);
+    wifiList_->setHeaderHidden(true);
+    wifiList_->setRootIsDecorated(false);
+    wifiList_->setSelectionMode(QAbstractItemView::NoSelection);
+    wifiList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    wifiList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    wifiList_->header()->setStretchLastSection(false);
+    wifiList_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    wifiList_->setColumnWidth(1, 86);
+    wifiList_->setColumnWidth(2, 66);
+    wifiList_->setColumnWidth(3, 72);
+    wifiList_->setStyleSheet(QStringLiteral(
+        "QTreeWidget { background: white; border: none; font-size: 21px; }"
+        "QTreeWidget::item { height: 60px; border-bottom: 1px solid #eee; }"));
+    QScroller::grabGesture(wifiList_->viewport(), QScroller::LeftMouseButtonGesture);
+    QScroller::grabGesture(wifiList_->viewport(), QScroller::TouchGesture);
+    setupTouchScrollBar(wifiList_->verticalScrollBar());
+    wifiList_->hide();
+    connect(&wifi_, &WifiManager::connecting, this, [=]() {
+        wifiList_->setEnabled(false);
+        power->setEnabled(false);
+        refresh->setEnabled(false);
+        wifiStatus_->setText(QStringLiteral("连接中…"));
+    });
+    connect(&wifi_, &WifiManager::connectionFinished, this, [=](const QString &error) {
+        if (error.isEmpty()) {
+            showWifiList(QStringLiteral("连接成功"));
+        } else if (stack_->currentWidget() == wifiPage_) {
+            wifiStatus_->setText(error);
+            power->setEnabled(true);
+            refresh->setEnabled(true);
+            wifiList_->setEnabled(true);
+        }
+    });
+
+    auto *layout = qobject_cast<QVBoxLayout *>(wifiPage_->layout());
+    layout->setAlignment(Qt::Alignment());
+    layout->addLayout(controls);
+    layout->addWidget(wifiList_, 1);
+    layout->addStretch(0);
+
+    connect(stack_, &QStackedWidget::currentChanged, &wifi_, [=]() {
+        wifiFeedback_.stop();
+        wifi_.cancelConnection();
+        wifi_.setActive(stack_->currentWidget() == wifiPage_ ||
+                        stack_->currentWidget() == wifiDetailsPage_);
+    });
+    connect(power, &QPushButton::clicked, &wifi_, &WifiManager::setEnabled);
+    connect(refresh, &QPushButton::clicked, &wifi_, &WifiManager::refresh);
+    connect(&wifi_, &WifiManager::busyChanged, wifiPage_, [=](const QString &message) {
+        power->setEnabled(false);
+        refresh->setEnabled(false);
+        wifiList_->setEnabled(false);
+        wifiFeedback_.stop();
+        wifiStatus_->setText(message);
+    });
+    connect(&wifi_, &WifiManager::updated, wifiPage_,
+            [=](bool available, bool enabled, const QVector<WifiManager::Network> &networks,
+                const QString &error) {
+        wifiList_->setEnabled(true);
+        power->setEnabled(available);
+        power->setChecked(enabled);
+        power->setText(!available ? QStringLiteral("Wi-Fi") :
+                       enabled ? QStringLiteral("Wi-Fi 已开启") : QStringLiteral("Wi-Fi 已关闭"));
+        refresh->setEnabled(true);
+        if (!error.isEmpty() || !enabled || !wifiFeedback_.isActive()) {
+            wifiStatus_->setText(!error.isEmpty() ? error :
+                                 !enabled ? QString() :
+                                 networks.isEmpty() ? QStringLiteral("未发现网络") :
+                                 QStringLiteral("%1 个网络").arg(networks.size()));
+        }
+        wifiList_->setVisible(enabled && !networks.isEmpty());
+        for (int i = 0; i < networks.size(); ++i) {
+            const auto &network = networks.at(i);
+            auto *row = wifiList_->topLevelItem(i);
+            if (!row) {
+                row = new QTreeWidgetItem(wifiList_);
+                for (int column = 1; column < 4; ++column)
+                    row->setTextAlignment(column, Qt::AlignCenter);
+                row->setForeground(1, QColor(QStringLiteral("#16724c")));
+            }
+            row->setText(0, network.name);
+            row->setText(1, network.connected ? QStringLiteral("已连接") : QString());
+            const bool encrypted = network.security == WifiManager::Security::Encrypted;
+            row->setData(0, Qt::UserRole, QVariant::fromValue(network));
+            row->setText(2, encrypted ? QStringLiteral("加密") :
+                            network.security == WifiManager::Security::Open
+                                ? QStringLiteral("开放") : QStringLiteral("未知"));
+            row->setText(3, QStringLiteral("%1%").arg(network.strength));
+        }
+        while (wifiList_->topLevelItemCount() > networks.size())
+            delete wifiList_->takeTopLevelItem(networks.size());
+    });
+}
+
+void CameraWindow::setupWifiPasswordPage()
+{
+    auto *title = new QLabel;
+    title->setTextFormat(Qt::PlainText);
+    title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    wifiPasswordPage_ = createSettingsPage(title, wifiPage_);
+    auto *layout = qobject_cast<QVBoxLayout *>(wifiPasswordPage_->layout());
+    layout->setAlignment(Qt::Alignment());
+    layout->setContentsMargins(10, 8, 10, 10);
+    layout->setSpacing(6);
+
+    auto *panel = new QWidget(wifiPasswordPage_);
+    layout->addWidget(panel, 1);
+    panel->setStyleSheet(QStringLiteral(
+        "QLineEdit, QPushButton { background: white; color: #202020; border: none;"
+        " border-radius: 8px; font-size: 22px; }"
+        "QLineEdit { padding: 0 10px; }"
+        "QPushButton:checked { background: #16724c; color: white; }"
+        "QPushButton:pressed { background: #b8d9ca; }"
+        "QPushButton:disabled { background: #ddd; color: #888; }"));
+    auto *content = new QVBoxLayout(panel);
+    content->setContentsMargins(0, 0, 0, 0);
+    content->setSpacing(6);
+    auto *entry = new QHBoxLayout;
+    entry->setSpacing(5);
+    content->addLayout(entry);
+    auto *input = new QLineEdit(panel);
+    input->setPlaceholderText(QStringLiteral("输入 Wi-Fi 密码"));
+    input->setEchoMode(QLineEdit::Password);
+    input->setContextMenuPolicy(Qt::NoContextMenu);
+    input->setAttribute(Qt::WA_InputMethodEnabled, false);
+    input->setFixedHeight(54);
+    entry->addWidget(input, 5);
+    auto *reveal = new QPushButton(QStringLiteral("显示"), panel);
+    auto *submit = new QPushButton(QStringLiteral("连接"), panel);
+    for (auto *button : {reveal, submit}) {
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setFixedHeight(54);
+        entry->addWidget(button, 1);
+    }
+    reveal->setCheckable(true);
+    connect(reveal, &QPushButton::toggled, input, [=](bool visible) {
+        input->setEchoMode(visible ? QLineEdit::Normal : QLineEdit::Password);
+        reveal->setText(visible ? QStringLiteral("隐藏") : QStringLiteral("显示"));
+    });
+    submit->setEnabled(false);
+    connect(input, &QLineEdit::textChanged, submit, [submit](const QString &text) {
+        submit->setEnabled(!text.isEmpty());
+    });
+    connect(submit, &QPushButton::clicked, this, [=]() {
+        reveal->setChecked(false);
+        wifi_.submitPassword(input->text());
+    });
+
+    auto *keyboard = new SoftKeyboard(panel);
+    content->addWidget(keyboard, 1);
+    connect(keyboard, &SoftKeyboard::textEntered, input, &QLineEdit::insert);
+    connect(keyboard, &SoftKeyboard::backspace, input, &QLineEdit::backspace);
+    connect(stack_, &QStackedWidget::currentChanged, panel, [=]() {
+        if (stack_->currentWidget() != wifiPasswordPage_) {
+            input->setText(QString());
+            reveal->setChecked(false);
+            panel->setEnabled(true);
+        }
+    });
+    connect(&wifi_, &WifiManager::passwordRequired, this, [=](const QString &name) {
+        title->setText(title->fontMetrics().elidedText(name, Qt::ElideMiddle, wifiPage_->width() - 128));
+        stack_->setCurrentWidget(wifiPasswordPage_);
+    });
+    connect(&wifi_, &WifiManager::connecting, panel, [=]() {
+        if (stack_->currentWidget() == wifiPasswordPage_) {
+            panel->setEnabled(false);
+            title->setText(QStringLiteral("连接中…"));
+        }
+    });
+    connect(&wifi_, &WifiManager::connectionFinished, panel, [=](const QString &error) {
+        panel->setEnabled(true);
+        if (!error.isEmpty() && stack_->currentWidget() == wifiPasswordPage_)
+            title->setText(error);
+    });
+}
+
+void CameraWindow::setupWifiDetailsPage()
+{
+    wifiDetailsPage_ = createSettingsPage(new QLabel(QStringLiteral("网络详情")), wifiPage_);
+    auto *layout = qobject_cast<QVBoxLayout *>(wifiDetailsPage_->layout());
+    layout->setAlignment(Qt::Alignment());
+    layout->setSpacing(6);
+    auto *panel = new QWidget(wifiDetailsPage_);
+    layout->addWidget(panel, 1);
+    using Action = WifiManager::Action;
+    panel->setStyleSheet(QStringLiteral(
+        "QLabel { font-size: 21px; }"
+        "QPushButton { font-size: 21px; border: none; border-radius: 10px;"
+        " background: white; }"
+        "QPushButton:checked { background: #16724c; color: white; }"
+        "QPushButton:pressed { background: #b8d9ca; }"
+        "QPushButton:disabled { color: #888; background: #ddd; }"));
+    auto *grid = new QGridLayout(panel);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setVerticalSpacing(6);
+    grid->setColumnStretch(1, 1);
+    auto addField = [panel, grid](int row, const QString &label) {
+        grid->addWidget(new QLabel(label, panel), row, 0);
+        auto *value = new QLabel(panel);
+        value->setTextFormat(Qt::PlainText);
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        grid->addWidget(value, row, 1);
+        grid->setRowStretch(row, 1);
+        return value;
+    };
+    auto *name = addField(0, QStringLiteral("网络名称"));
+    auto *address = addField(1, QStringLiteral("IP 地址"));
+    auto *strength = addField(2, QStringLiteral("信号强度"));
+    grid->addWidget(new QLabel(QStringLiteral("自动连接"), panel), 3, 0);
+    auto *automatic = new QPushButton(panel);
+    automatic->setCheckable(true);
+    automatic->setFixedSize(106, 46);
+    grid->addWidget(automatic, 3, 1, Qt::AlignRight);
+    auto *message = new QLabel(panel);
+    message->setAlignment(Qt::AlignCenter);
+    message->setStyleSheet(QStringLiteral("color: #9a381e; font-size: 18px;"));
+    grid->addWidget(message, 4, 0, 1, 2);
+
+    auto *buttons = new QHBoxLayout;
+    auto *disconnectBtn = new QPushButton(panel);
+    auto *forget = new QPushButton(panel);
+    forget->setStyleSheet(QStringLiteral("QPushButton:enabled { color: #b42318; }"));
+    for (auto *button : {disconnectBtn, forget}) {
+        button->setFixedHeight(54);
+        buttons->addWidget(button);
+    }
+    grid->addLayout(buttons, 5, 0, 1, 2);
+
+    auto confirmForget = [=](bool confirm) {
+        confirmingForget_ = confirm;
+        // A second tap at the same position cancels instead of deleting the profile.
+        buttons->setDirection(confirm ? QBoxLayout::RightToLeft : QBoxLayout::LeftToRight);
+        automatic->setEnabled(!confirm && detailNetwork_.saved && !detailNetwork_.immutable);
+        message->setText(confirm ? QStringLiteral("将断开连接并删除已保存的网络配置") : QString());
+        disconnectBtn->setText(confirm ? QStringLiteral("取消") : QStringLiteral("断开连接"));
+        forget->setText(confirm ? QStringLiteral("确认忘记") : QStringLiteral("忘记网络"));
+    };
+    auto updateDetails = [=]() {
+        const auto &network = detailNetwork_;
+        name->setText(name->fontMetrics().elidedText(network.name, Qt::ElideMiddle, 380));
+        address->setText(network.ipv4.isEmpty() ? QStringLiteral("未获取") : network.ipv4);
+        strength->setText(QStringLiteral("%1%").arg(network.strength));
+        automatic->setChecked(network.autoConnect);
+        automatic->setText(network.autoConnect ? QStringLiteral("已开启") : QStringLiteral("已关闭"));
+        automatic->setEnabled(!confirmingForget_ && network.saved && !network.immutable);
+        forget->setEnabled(network.saved && !network.immutable);
+    };
+    connect(wifiList_, &QTreeWidget::itemClicked, this, [=](QTreeWidgetItem *row) {
+        const auto network = row->data(0, Qt::UserRole).value<WifiManager::Network>();
+        if (!network.connected) {
+            wifi_.selectNetwork(network);
+            return;
+        }
+        detailNetwork_ = network;
+        confirmForget(false);
+        updateDetails();
+        stack_->setCurrentWidget(wifiDetailsPage_);
+    });
+    auto run = [=](Action action) {
+        panel->setEnabled(false);
+        message->setText(QStringLiteral("正在处理…"));
+        wifi_.manageNetwork(detailNetwork_.path, action);
+    };
+    connect(automatic, &QPushButton::clicked, this, [run](bool checked) {
+        run(checked ? Action::AutoConnectOn : Action::AutoConnectOff);
+    });
+    connect(disconnectBtn, &QPushButton::clicked, this, [=]() {
+        if (confirmingForget_)
+            confirmForget(false);
+        else
+            run(Action::Disconnect);
+    });
+    connect(forget, &QPushButton::clicked, this, [=]() {
+        if (confirmingForget_)
+            run(Action::Forget);
+        else
+            confirmForget(true);
+    });
+    connect(&wifi_, &WifiManager::actionFinished, this,
+            [=](const QString &path, Action action, bool success) {
+        if (path != detailNetwork_.path)
+            return;
+        panel->setEnabled(true);
+        confirmForget(false);
+        if (!success) {
+            updateDetails();
+            message->setText(QStringLiteral("操作失败，请重试"));
+        } else if (action == Action::Disconnect || action == Action::Forget) {
+            if (stack_->currentWidget() == wifiDetailsPage_)
+                showWifiList(action == Action::Forget ? QStringLiteral("已忘记网络")
+                                                      : QStringLiteral("已断开连接"));
+        } else {
+            detailNetwork_.autoConnect = action == Action::AutoConnectOn;
+            updateDetails();
+        }
+    });
+    connect(&wifi_, &WifiManager::updated, this,
+            [=](bool, bool, const QVector<WifiManager::Network> &networks, const QString &error) {
+        if (stack_->currentWidget() != wifiDetailsPage_)
+            return;
+        for (const auto &network : networks) {
+            if (network.path == detailNetwork_.path && network.connected) {
+                detailNetwork_ = network;
+                updateDetails();
+                return;
+            }
+        }
+        showWifiList(error.isEmpty() ? QStringLiteral("连接已断开") : error);
     });
 }
 

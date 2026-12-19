@@ -2,6 +2,7 @@
 #define CAMERA_WINDOW_H
 
 #include "media_client.h"
+#include "wifi_manager.h"
 
 #include <QDateTime>
 #include <QLabel>
@@ -11,6 +12,8 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QWidget>
+
+class QTreeWidget;
 
 class CameraWindow : public QWidget
 {
@@ -42,7 +45,12 @@ private slots:
 
 private:
     void setupPreviewPage();
-    void setupSettingsPages();
+    QWidget *createSettingsPage(QLabel *heading, QWidget *parentPage);
+    void setupSettingsPage();
+    void setupWifiPage();
+    void setupWifiPasswordPage();
+    void setupWifiDetailsPage();
+    void showWifiList(const QString &message);
     void setupAlbumPage();
     void setupVideoAlbumPage();
     void setupViewerPage();
@@ -64,12 +72,21 @@ private:
     QWidget *previewPage_ = nullptr;
     QWidget *settingsPage_ = nullptr;
     QWidget *wifiPage_ = nullptr;
+    QWidget *wifiPasswordPage_ = nullptr;
+    QWidget *wifiDetailsPage_ = nullptr;
     QWidget *albumPage_ = nullptr;
     QWidget *videoAlbumPage_ = nullptr;
     QWidget *viewerPage_ = nullptr;
     QWidget *recordPage_ = nullptr;
     QWidget *playerPage_ = nullptr;
     QPushButton *playerBackBtn_ = nullptr;
+
+    WifiManager wifi_;
+    QTreeWidget *wifiList_ = nullptr;
+    QLabel *wifiStatus_ = nullptr;
+    QTimer wifiFeedback_;
+    WifiManager::Network detailNetwork_{};
+    bool confirmingForget_ = false;
 
     QLabel *timeLabel_ = nullptr;
     QLabel *captureHint_ = nullptr;
