@@ -89,7 +89,7 @@ int mpp_encoder_init(uint32_t width, uint32_t height, uint32_t hor_stride)
 
     mpp_buffer_group_get_internal(&buf_grp, MPP_BUFFER_TYPE_DRM);
     size_t frame_size = hor_stride * height * 3 / 2;
-    mpp_buffer_get(buf_grp, &pkt_buf, frame_size);
+    mpp_buffer_get(buf_grp, &pkt_buf, frame_size); // pkt_buf 为用于存放编码后 H.264 码流的内存缓冲区
 
     return 0;
 }
@@ -119,8 +119,11 @@ int mpp_encoder_encode(int dmabuf_fd, size_t buf_size, uint64_t pts, EncodedPack
     mpp_frame_set_buffer(frame, frm_buf);
     mpp_frame_set_pts(frame, (RK_S64)pts);
 
+    // 创建 packet，用预分配的 pkt_buf 作为码流缓冲区
     mpp_packet_init_with_buffer(&packet, pkt_buf);
     mpp_packet_set_length(packet, 0);
+    // 指定当前帧的编码输出写入预分配的 pkt_bu
+    mpp_meta_set_packet(mpp_frame_get_meta(frame), KEY_OUTPUT_PACKET, packet);
 
     ret = mpi->encode_put_frame(ctx, frame);
     if (ret) {

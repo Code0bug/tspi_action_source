@@ -1,4 +1,5 @@
 #include "media_manager.h"
+#include "media_trace.h"
 
 #include <csignal>
 
@@ -12,11 +13,16 @@ int main()
     sigaddset(&set, SIGTERM);
     pthread_sigmask(SIG_BLOCK, &set, nullptr);
 
+    auto trace = startTrace();
+
     MediaManager media;
     media.start();
 
     sigwait(&set, &sig);
 
     media.stop();
+
+    if (trace)
+        stopTrace(*trace);
     return 0;
 }

@@ -26,6 +26,7 @@
 #include "mp4_manager.h"
 
 #include "media_manager.h"
+#include "media_trace.h"
 #include "gpmf_writer.h"
 
 #include <algorithm>
@@ -280,18 +281,29 @@ void Mp4Manager::muxRun()
             break;
         case MuxJobType::Video: {
             EncodedPacket pkt;
-            if (mpp_encoder_encode(job.video.dmabuf_fd, job.video.length,
-                                   (uint64_t)job.video.timestamp_us, &pkt) == 0)
+            int ret;
+            {
+                TRACE_EVENT("camera", "mpp_encoder_encode");
+                ret = mpp_encoder_encode(job.video.dmabuf_fd, job.video.length,
+                                            (uint64_t)job.video.timestamp_us, &pkt);
+            }
+            if (ret == 0) {
+                TRACE_EVENT("camera", "writeVideoToMp4");
                 writeVideoToMp4(&pkt);
+            }
             media_.releaseVideoFrame(job.video);
             break;
         }
-        case MuxJobType::Audio:
+        case MuxJobType::Audio: {
+            TRACE_EVENT("camera", "writeAudioToMp4");
             writeAudioToMp4(job.pcm.data(), (int)job.pcm.size(), job.pts);
             break;
-        case MuxJobType::Imu:
+        }
+        case MuxJobType::Imu: {
+            TRACE_EVENT("camera", "writeImuToMp4");
             writeImuToMp4(job.imu);
             break;
+        }
         case MuxJobType::Close:
             mpp_encoder_deinit();
             closeMp4Mux();
@@ -983,9 +995,22 @@ int Mp4Manager::writeVideoToMp4(const EncodedPacket *pstStream)
     uint32_t spsLen = 0;
     uint32_t ppsLen = 0;
 
-    const uint8_t *payload = pstStream->data;
-    uint32_t payloadLen = pstStream->size;
-    uint64_t pts = pstStream->pts;
+    /**
+     * pstStream->data 指向 MPP 编码器输出的 DRM 缓冲区。当前平台默认采用
+     * Write-Combining（WC）映射，CPU 读取时无法利用数据缓存。
+     * 若直接在该缓冲区上调用 annexbToAvcc()，findAnnexbStartCode()
+     * 逐字节扫描码流的开销较大，处理数据量较大的 I 帧时容易造成录像卡顿。
+     *
+     * 因此先将码流复制到可缓存的堆内存，再解析 SPS、PPS 并转换为 AVCC。
+     * 实测即使计入复制开销，整体处理耗时也显著降低。
+     *
+     * TODO: 优化 findAnnexbStartCode() 的起始码搜索策略，尝试省去这次码流复制。
+     */
+    const std::vector<uint8_t> cachedData(pstStream->data, pstStream->data + pstStream->size);
+
+    const uint8_t *payload = cachedData.data();
+    const uint32_t payloadLen = pstStream->size;
+    const uint64_t pts = pstStream->pts;
 
     /**
      * 从 Annex-B 码流数据中找到PPS和SPS信息
@@ -1068,8 +1093,11 @@ int Mp4Manager::writeVideoToMp4(const EncodedPacket *pstStream)
     m_lastVideoPtsUs = deltaUs;
     pkt.pos = -1;
     std::vector<uint8_t> avccPacket;
-    if (!annexbToAvcc(payload, payloadLen, avccPacket)) {
-        return 0;
+    {
+        TRACE_EVENT("camera", "annexbToAvcc");
+        if (!annexbToAvcc(payload, payloadLen, avccPacket)) {
+            return 0;
+        }
     }
     if (av_new_packet(&pkt, static_cast<int>(avccPacket.size())) < 0) {
         std::cerr << "av_new_packet failed, len=" << payloadLen << std::endl;

@@ -2,6 +2,7 @@
 
 #include "ipc_socket.h"
 #include "media_manager.h"
+#include "media_trace.h"
 
 #include <cerrno>
 #include <chrono>
@@ -166,22 +167,31 @@ void VideoManager::captureRun()
         }
 
         camera_frame_t frame;
-        if (camera_get_frame(camera_display, &frame) != 0) {
+        int ret;
+        {
+            TRACE_EVENT("camera", "camera_get_frame");
+            ret = camera_get_frame(camera_display, &frame);
+        }
+        if (ret != 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
         // std::printf("VideoManager: get frame %d\n", frame.index);
 
         // rga 图像处理：旋转 90 度 和 缩放为屏幕尺寸大小
-        if (rga_process(frame.dmabuf_fd,
-                        (int)camera_display->width,
-                        (int)camera_display->height,
-                        (int)camera_display->bytesperline,
-                        (int)camera_display->height,
-                        overlay_fds[slot], nullptr,
-                        (int)overlay_width, (int)overlay_height,
-                        (int)overlay_pitch, RK_FORMAT_YCbCr_420_SP,
-                        IM_HAL_TRANSFORM_ROT_270 | IM_SYNC) != 0) {
+        {
+            TRACE_EVENT("camera", "rga_process");
+            ret = rga_process(frame.dmabuf_fd,
+                                 (int)camera_display->width,
+                                 (int)camera_display->height,
+                                 (int)camera_display->bytesperline,
+                                 (int)camera_display->height,
+                                 overlay_fds[slot], nullptr,
+                                 (int)overlay_width, (int)overlay_height,
+                                 (int)overlay_pitch, RK_FORMAT_YCbCr_420_SP,
+                                 IM_HAL_TRANSFORM_ROT_270 | IM_SYNC);
+        }
+        if (ret != 0) {
             camera_release_frame(camera_display, &frame);
             continue;
         }
