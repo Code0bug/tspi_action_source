@@ -133,7 +133,20 @@ int audio_get_frame(audio_t *ctx, audio_frame_t *frame)
 
     frame->data = ctx->buffer;
     frame->length = (uint32_t)got * ctx->bytes_per_frame;
-    frame->timestamp_us = (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+    
+    /**
+     * 此处参考 FFmpeg 的音频时间戳处理方式
+     * 
+     * timestamp_us 对应的是 ALSA 最近一次更新硬件采样位置时的系统时间，
+     * 并不一定是本次读取的音频数据的起始采集时间。
+     * 由于音频数据可能积压在 ALSA 环形缓冲区中，本次读取的可能是
+     * 之前采集的数据，因此需要减去缓冲区剩余数据（delay）和本次
+     * 读取数据（got）对应的时长，反推出本次音频数据的起始采集时间。
+     */
+    int64_t timestamp_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+    snd_pcm_sframes_t delay = snd_pcm_status_get_delay(status);
+    int64_t delay_us = ((int64_t)delay + got) * 1000000 / ctx->sample_rate;
+    frame->timestamp_us = timestamp_us - delay_us;
     return 0;
 }
 
