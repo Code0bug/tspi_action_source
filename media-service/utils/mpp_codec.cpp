@@ -12,6 +12,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <unistd.h>
 
 /* ------------------------------- 编码器 ---------------------------------  */
 
@@ -183,6 +185,152 @@ void mpp_encoder_deinit(void)
         ctx = nullptr;
         mpi = nullptr;
     }
+}
+
+/* --------------------------- 单帧 JPEG 编码 ----------------------------- */
+
+static MppCtx jpeg_ctx;
+static MppApi *jpeg_mpi;
+static MppEncCfg jpeg_cfg;
+static MppFrame jpeg_frame;
+static MppBufferGroup jpeg_group;
+static MppBuffer jpeg_output;
+static constexpr uint32_t kJpegMaxWidth = 3264;
+static constexpr uint32_t kJpegMaxHeight = 2448;
+
+int mpp_jpeg_init(void)
+{
+    RK_S64 timeout = MPP_POLL_BLOCK;
+    const size_t size = kJpegMaxWidth * kJpegMaxHeight * 3 / 2;
+
+    int ret = mpp_create(&jpeg_ctx, &jpeg_mpi);
+    if (ret)
+        return -1;
+
+    jpeg_mpi->control(jpeg_ctx, MPP_SET_OUTPUT_TIMEOUT, &timeout);
+    ret = mpp_init(jpeg_ctx, MPP_CTX_ENC, MPP_VIDEO_CodingMJPEG);
+    if (ret)
+        goto fail;
+
+    ret = mpp_enc_cfg_init(&jpeg_cfg);
+    if (ret)
+        goto fail;
+
+    jpeg_mpi->control(jpeg_ctx, MPP_ENC_GET_CFG, jpeg_cfg);
+    mpp_enc_cfg_set_s32(jpeg_cfg, "prep:format", MPP_FMT_YUV420SP);
+    mpp_enc_cfg_set_s32(jpeg_cfg, "rc:mode", MPP_ENC_RC_MODE_FIXQP);
+    mpp_enc_cfg_set_s32(jpeg_cfg, "codec:type", MPP_VIDEO_CodingMJPEG);
+    mpp_enc_cfg_set_s32(jpeg_cfg, "jpeg:q_factor", 95);
+
+    ret = mpp_frame_init(&jpeg_frame);
+    if (ret)
+        goto fail;
+
+    mpp_frame_set_fmt(jpeg_frame, MPP_FMT_YUV420SP);
+
+    ret = mpp_buffer_group_get_internal(&jpeg_group, MPP_BUFFER_TYPE_DRM);
+    if (ret)
+        goto fail;
+
+    ret = mpp_buffer_get(jpeg_group, &jpeg_output, size);
+    if (ret)
+        goto fail;
+
+    return 0;
+
+fail:
+    if (jpeg_group)
+        mpp_buffer_group_put(jpeg_group);
+    if (jpeg_frame)
+        mpp_frame_deinit(&jpeg_frame);
+    if (jpeg_cfg)
+        mpp_enc_cfg_deinit(jpeg_cfg);
+    jpeg_cfg = nullptr;
+    mpp_destroy(jpeg_ctx);
+    jpeg_group = nullptr;
+    jpeg_ctx = nullptr;
+    return -1;
+}
+
+int mpp_jpeg_write(int dmabuf_fd, size_t buf_size, uint32_t width, uint32_t height,
+                   const char *path)
+{
+    MppBufferInfo info = {};
+    MppBuffer input = nullptr;
+    MppPacket jpeg = nullptr;
+    FILE *file = nullptr;
+    size_t size = 0;
+
+    static std::mutex jpeg_mutex;
+    std::lock_guard<std::mutex> lock(jpeg_mutex);
+
+    mpp_enc_cfg_set_s32(jpeg_cfg, "prep:width", width);
+    mpp_enc_cfg_set_s32(jpeg_cfg, "prep:height", height);
+    mpp_enc_cfg_set_s32(jpeg_cfg, "prep:hor_stride", width);
+    mpp_enc_cfg_set_s32(jpeg_cfg, "prep:ver_stride", height);
+    int ret = jpeg_mpi->control(jpeg_ctx, MPP_ENC_SET_CFG, jpeg_cfg);
+    if (ret)
+        return -1;
+
+    mpp_frame_set_width(jpeg_frame, width);
+    mpp_frame_set_height(jpeg_frame, height);
+    mpp_frame_set_hor_stride(jpeg_frame, width);
+    mpp_frame_set_ver_stride(jpeg_frame, height);
+
+    info.type = MPP_BUFFER_TYPE_EXT_DMA;
+    info.fd = dmabuf_fd;
+    info.size = buf_size;
+    ret = mpp_buffer_import(&input, &info);
+    if (ret)
+        return -1;
+
+    mpp_frame_set_buffer(jpeg_frame, input);
+    mpp_buffer_put(input);
+
+    ret = mpp_packet_init_with_buffer(&jpeg, jpeg_output);
+    if (ret)
+        goto done;
+
+    mpp_packet_set_length(jpeg, 0);
+    mpp_meta_set_packet(mpp_frame_get_meta(jpeg_frame), KEY_OUTPUT_PACKET, jpeg);
+    ret = jpeg_mpi->encode_put_frame(jpeg_ctx, jpeg_frame);
+    if (ret)
+        goto done;
+
+    ret = jpeg_mpi->encode_get_packet(jpeg_ctx, &jpeg);
+    if (ret)
+        goto done;
+
+    file = std::fopen(path, "wb");
+    if (!file) {
+        ret = -1;
+        goto done;
+    }
+
+    size = mpp_packet_get_length(jpeg);
+    ret = std::fwrite(mpp_packet_get_pos(jpeg), size, 1, file) == 1 ? std::fflush(file) : -1;
+    if (!ret)
+        ret = fsync(fileno(file));
+    std::fclose(file);
+
+done:
+    if (jpeg)
+        mpp_packet_deinit(&jpeg);
+    mpp_frame_set_buffer(jpeg_frame, nullptr);
+    return ret ? -1 : 0;
+}
+
+int mpp_jpeg_write(const void *data, size_t buf_size, uint32_t width, uint32_t height,
+                   const char *path)
+{
+    MppBuffer input = nullptr;
+    if (mpp_buffer_get(jpeg_group, &input, buf_size))
+        return -1;
+
+    std::memcpy(mpp_buffer_get_ptr(input), data, buf_size);
+    int ret = mpp_jpeg_write(mpp_buffer_get_fd(input), buf_size, width, height, path);
+    mpp_buffer_put(input);
+    return ret;
 }
 
 /* ------------------------------- 解码器 ---------------------------------  */

@@ -3,6 +3,7 @@
 #include "ipc_socket.h"
 #include "media_manager.h"
 #include "media_trace.h"
+#include "mpp_codec.h"
 
 #include <cerrno>
 #include <chrono>
@@ -10,11 +11,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <fcntl.h>
 #include <thread>
 #include <unistd.h>
 
-#include <opencv2/imgcodecs.hpp>
 #include <rga/im2d.h>
 #include <rga/rga.h>
 
@@ -52,6 +51,11 @@ int VideoManager::start()
                                kMainWidth, kMainHeight);
     if (camera_photo == nullptr) {
         std::fprintf(stderr, "VideoManager: open %s failed\n", kMainCameraDevice);
+        return -1;
+    }
+
+    if (mpp_jpeg_init() != 0) {
+        std::fprintf(stderr, "VideoManager: JPEG init failed\n");
         return -1;
     }
 
@@ -199,17 +203,17 @@ void VideoManager::captureRun()
         if (recording_.load()) {
             if (save_first_frame_) { // 录像记录下第一帧图像，用于预览图显示
                 save_first_frame_ = false;
-                cv::Mat ui_frame(160, 160, CV_8UC3);
+                std::vector<uint8_t> ui_frame(160 * 160 * 3 / 2);
                 if (rga_process(frame.dmabuf_fd,
                                 (int)camera_display->width,
                                 (int)camera_display->height,
                                 (int)camera_display->bytesperline,
                                 (int)camera_display->height,
-                                -1, ui_frame.data,
-                                160, 160, 160, RK_FORMAT_BGR_888,
+                                -1, ui_frame.data(),
+                                160, 160, 160, RK_FORMAT_YCbCr_420_SP,
                                 IM_SYNC) == 0)
-                    cv::imwrite(std::string("/userdata/firstFrame/") + name_ + ".jpg",
-                                ui_frame);
+                    mpp_jpeg_write(ui_frame.data(), ui_frame.size(), 160, 160,
+                                   (std::string("/userdata/firstFrame/") + name_ + ".jpg").c_str());
             }
             MuxJob job = {};
             job.type = MuxJobType::Video;
@@ -312,7 +316,6 @@ std::string VideoManager::takePhoto()
     char path[128];
     time_t now;
     struct tm tm_now;
-    int fd;
 
     camera_stream(camera_photo, STREAM_ON);
 
@@ -333,33 +336,16 @@ std::string VideoManager::takePhoto()
 
     now = time(nullptr);
     localtime_r(&now, &tm_now);
-    std::strftime(path, sizeof(path), "/userdata/picture/%Y%m%d_%H%M%S.png",
+    std::strftime(path, sizeof(path), "/userdata/picture/%Y%m%d_%H%M%S.jpg",
                   &tm_now);
 
-    cv::Mat bgr((int)camera_photo->height, (int)camera_photo->width, CV_8UC3);
-    int ret = rga_process(frame.dmabuf_fd,
-                          (int)camera_photo->width,
-                          (int)camera_photo->height,
-                          (int)camera_photo->bytesperline,
-                          (int)camera_photo->height,
-                          -1, bgr.data,
-                          (int)camera_photo->width, (int)camera_photo->height,
-                          (int)camera_photo->width, RK_FORMAT_BGR_888,
-                          IM_SYNC);
+    int ret = mpp_jpeg_write(frame.dmabuf_fd, frame.length, camera_photo->width,
+                             camera_photo->height, path);
     camera_release_frame(camera_photo, &frame);
     camera_stream(camera_photo, STREAM_OFF);
     if (ret != 0)
         return {};
 
-    if (!cv::imwrite(path, bgr)) {
-        std::fprintf(stderr, "VideoManager: imwrite failed: %s\n", path);
-        return {};
-    }
-    fd = open(path, O_RDONLY);
-    if (fd >= 0) {
-        fsync(fd);
-        close(fd);
-    }
     std::printf("taking photo: %s\n", path);
     return path;
 }

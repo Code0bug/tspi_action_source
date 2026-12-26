@@ -17,6 +17,13 @@ int mpp_encoder_init(uint32_t width, uint32_t height, uint32_t hor_stride);
 int mpp_encoder_encode(int dmabuf_fd, size_t buf_size, uint64_t pts, EncodedPacket *out);
 void mpp_encoder_deinit(void);
 
+// 初始化一次，输入为紧密排列的 NV12，最大 3264×2448。
+int mpp_jpeg_init(void);
+int mpp_jpeg_write(int dmabuf_fd, size_t buf_size, uint32_t width, uint32_t height,
+                   const char *path);
+int mpp_jpeg_write(const void *data, size_t buf_size, uint32_t width, uint32_t height,
+                   const char *path);
+
 /* ------------------------------- 解码器 ---------------------------------  */
 
 struct DecodedFrame {
